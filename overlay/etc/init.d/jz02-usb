@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+description="JZ02 USB serial console and optional RNDIS"
+depend() {
+    need localmount
+    after udev-settle
+    provide net
+    before dnsmasq sshd
+}
+start() {
+    ebegin "Starting USB serial and configured networking"
+    # The sshd service requires this service. Fail closed if the input guard fails.
+    nft -f /etc/jz02/usb.nft && /usr/local/sbin/jz usb init
+    eend $?
+}

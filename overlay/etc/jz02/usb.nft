@@ -1,0 +1,20 @@
+# RNDIS shares cellular data. Only USB can reach the management IP.
+table ip jz02_usb
+flush table ip jz02_usb
+table ip jz02_usb {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        iifname != "usb0" ip daddr 192.168.68.1 drop
+    }
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        ip saddr 192.168.68.0/24 oifname "wwan*" masquerade
+    }
+    chain forward {
+        type filter hook forward priority filter; policy accept;
+        iifname "wwan*" oifname "usb0" ip daddr 192.168.68.0/24 ct state established,related counter accept
+        iifname "usb0" oifname "wwan*" ip saddr 192.168.68.0/24 counter accept
+        iifname "usb0" drop
+        oifname "usb0" drop
+    }
+}

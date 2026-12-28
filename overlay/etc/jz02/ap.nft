@@ -1,0 +1,16 @@
+# Replace only this table. Keep the separate USB subnet isolated.
+table ip jz02_ap
+flush table ip jz02_ap
+table ip jz02_ap {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        ip saddr 192.168.78.0/24 oifname "wwan*" masquerade
+    }
+    chain forward {
+        type filter hook forward priority filter; policy accept;
+        iifname "wwan*" oifname "wlan0" ip daddr 192.168.78.0/24 ct state established,related counter accept
+        iifname "wlan0" oifname "wwan*" ip saddr 192.168.78.0/24 counter accept
+        iifname "wlan0" drop
+        oifname "wlan0" drop
+    }
+}

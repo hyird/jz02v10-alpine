@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+#include "msm8916-ufi.dtsi"
+
+/ {
+    model = "jz02v10 4G Modem Stick";
+    compatible = "thwc,jz02v10", "qcom,msm8916";
+};
+
+/*
+ * JZ02_V10 external SIM only. Claim the lines at TLMM probe, before
+ * userspace can start the modem. Deactivate both internal routes first.
+ * GPIO20 low is the normal card-present state, not a power rail.
+ */
+&tlmm {
+    sim1-disable-hog {
+        gpio-hog;
+        gpios = <22 GPIO_ACTIVE_HIGH>;
+        output-low;
+        line-name = "sim1-disable";
+    };
+
+    sim2-disable-hog {
+        gpio-hog;
+        gpios = <23 GPIO_ACTIVE_HIGH>;
+        output-low;
+        line-name = "sim2-disable";
+    };
+
+    external-sim-hog {
+        gpio-hog;
+        gpios = <1 GPIO_ACTIVE_HIGH>;
+        output-high;
+        line-name = "external-sim";
+    };
+
+    sim-detect-hog {
+        gpio-hog;
+        gpios = <20 GPIO_ACTIVE_HIGH>;
+        output-low;
+        line-name = "sim-present";
+    };
+};
+
+&button_restart { gpios = <&tlmm 37 GPIO_ACTIVE_HIGH>; };
+&button_default { pins = "gpio37"; bias-pull-down; };
+&led_r { gpios = <&tlmm 8 GPIO_ACTIVE_HIGH>; };
+&led_g { gpios = <&tlmm 6 GPIO_ACTIVE_HIGH>; };
+&led_b { gpios = <&tlmm 7 GPIO_ACTIVE_HIGH>; };
+&gpio_leds_default { pins = "gpio6", "gpio7", "gpio8"; };

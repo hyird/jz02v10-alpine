@@ -1,0 +1,1 @@
+SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{PARTNAME}=="modemst1|modemst2|fsg|fsc", SYMLINK+="disk/by-partlabel/%E{PARTNAME}"

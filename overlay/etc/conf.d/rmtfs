@@ -1,0 +1,2 @@
+command_args="-r -P -s"
+rmtfs_avoid_writing="true"

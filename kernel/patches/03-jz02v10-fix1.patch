@@ -1,0 +1,325 @@
+--- a/drivers/base/core.c
++++ b/drivers/base/core.c
+@@ -738,67 +738,9 @@
+ #define DL_ADD_VALID_FLAGS (DL_MANAGED_LINK_FLAGS | DL_FLAG_STATELESS | \
+ 			    DL_FLAG_PM_RUNTIME | DL_FLAG_RPM_ACTIVE)
+ 
+-/**
+- * device_link_add - Create a link between two devices.
+- * @consumer: Consumer end of the link.
+- * @supplier: Supplier end of the link.
+- * @flags: Link flags.
+- *
+- * Return: On success, a device_link struct will be returned.
+- *         On error or invalid flag settings, NULL will be returned.
+- *
+- * The caller is responsible for the proper synchronization of the link creation
+- * with runtime PM.  First, setting the DL_FLAG_PM_RUNTIME flag will cause the
+- * runtime PM framework to take the link into account.  Second, if the
+- * DL_FLAG_RPM_ACTIVE flag is set in addition to it, the supplier devices will
+- * be forced into the active meta state and reference-counted upon the creation
+- * of the link.  If DL_FLAG_PM_RUNTIME is not set, DL_FLAG_RPM_ACTIVE will be
+- * ignored.
+- *
+- * If DL_FLAG_STATELESS is set in @flags, the caller of this function is
+- * expected to release the link returned by it directly with the help of either
+- * device_link_del() or device_link_remove().
+- *
+- * If that flag is not set, however, the caller of this function is handing the
+- * management of the link over to the driver core entirely and its return value
+- * can only be used to check whether or not the link is present.  In that case,
+- * the DL_FLAG_AUTOREMOVE_CONSUMER and DL_FLAG_AUTOREMOVE_SUPPLIER device link
+- * flags can be used to indicate to the driver core when the link can be safely
+- * deleted.  Namely, setting one of them in @flags indicates to the driver core
+- * that the link is not going to be used (by the given caller of this function)
+- * after unbinding the consumer or supplier driver, respectively, from its
+- * device, so the link can be deleted at that point.  If none of them is set,
+- * the link will be maintained until one of the devices pointed to by it (either
+- * the consumer or the supplier) is unregistered.
+- *
+- * Also, if DL_FLAG_STATELESS, DL_FLAG_AUTOREMOVE_CONSUMER and
+- * DL_FLAG_AUTOREMOVE_SUPPLIER are not set in @flags (that is, a persistent
+- * managed device link is being added), the DL_FLAG_AUTOPROBE_CONSUMER flag can
+- * be used to request the driver core to automatically probe for a consumer
+- * driver after successfully binding a driver to the supplier device.
+- *
+- * The combination of DL_FLAG_STATELESS and one of DL_FLAG_AUTOREMOVE_CONSUMER,
+- * DL_FLAG_AUTOREMOVE_SUPPLIER, or DL_FLAG_AUTOPROBE_CONSUMER set in @flags at
+- * the same time is invalid and will cause NULL to be returned upfront.
+- * However, if a device link between the given @consumer and @supplier pair
+- * exists already when this function is called for them, the existing link will
+- * be returned regardless of its current type and status (the link's flags may
+- * be modified then).  The caller of this function is then expected to treat
+- * the link as though it has just been created, so (in particular) if
+- * DL_FLAG_STATELESS was passed in @flags, the link needs to be released
+- * explicitly when not needed any more (as stated above).
+- *
+- * A side effect of the link creation is re-ordering of dpm_list and the
+- * devices_kset list by moving the consumer device and all devices depending
+- * on it to the ends of these lists (that does not happen to devices that have
+- * not been registered when this function is called).
+- *
+- * The supplier device is required to be registered when this function is called
+- * and NULL will be returned if that is not the case.  The consumer device need
+- * not be registered, however.
+- */
+-struct device_link *device_link_add(struct device *consumer,
+-				    struct device *supplier, u32 flags)
++static struct device_link *device_link_add_internal(struct device *consumer,
++						    struct device *supplier,
++						    u32 flags, bool *skipped)
+ {
+ 	struct device_link *link;
+ 
+@@ -848,6 +790,8 @@
+ 	if (flags & DL_FLAG_SYNC_STATE_ONLY &&
+ 	    consumer->links.status != DL_DEV_NO_DRIVER &&
+ 	    consumer->links.status != DL_DEV_PROBING) {
++		if (skipped)
++			*skipped = true;
+ 		link = NULL;
+ 		goto out;
+ 	}
+@@ -995,6 +939,71 @@
+ 
+ 	return link;
+ }
++
++/**
++ * device_link_add - Create a link between two devices.
++ * @consumer: Consumer end of the link.
++ * @supplier: Supplier end of the link.
++ * @flags: Link flags.
++ *
++ * Return: On success, a device_link struct will be returned.
++ *         On error or invalid flag settings, NULL will be returned.
++ *
++ * The caller is responsible for the proper synchronization of the link creation
++ * with runtime PM.  First, setting the DL_FLAG_PM_RUNTIME flag will cause the
++ * runtime PM framework to take the link into account.  Second, if the
++ * DL_FLAG_RPM_ACTIVE flag is set in addition to it, the supplier devices will
++ * be forced into the active meta state and reference-counted upon the creation
++ * of the link.  If DL_FLAG_PM_RUNTIME is not set, DL_FLAG_RPM_ACTIVE will be
++ * ignored.
++ *
++ * If DL_FLAG_STATELESS is set in @flags, the caller of this function is
++ * expected to release the link returned by it directly with the help of either
++ * device_link_del() or device_link_remove().
++ *
++ * If that flag is not set, however, the caller of this function is handing the
++ * management of the link over to the driver core entirely and its return value
++ * can only be used to check whether or not the link is present.  In that case,
++ * the DL_FLAG_AUTOREMOVE_CONSUMER and DL_FLAG_AUTOREMOVE_SUPPLIER device link
++ * flags can be used to indicate to the driver core when the link can be safely
++ * deleted.  Namely, setting one of them in @flags indicates to the driver core
++ * that the link is not going to be used (by the given caller of this function)
++ * after unbinding the consumer or supplier driver, respectively, from its
++ * device, so the link can be deleted at that point.  If none of them is set,
++ * the link will be maintained until one of the devices pointed to by it (either
++ * the consumer or the supplier) is unregistered.
++ *
++ * Also, if DL_FLAG_STATELESS, DL_FLAG_AUTOREMOVE_CONSUMER and
++ * DL_FLAG_AUTOREMOVE_SUPPLIER are not set in @flags (that is, a persistent
++ * managed device link is being added), the DL_FLAG_AUTOPROBE_CONSUMER flag can
++ * be used to request the driver core to automatically probe for a consumer
++ * driver after successfully binding a driver to the supplier device.
++ *
++ * The combination of DL_FLAG_STATELESS and one of DL_FLAG_AUTOREMOVE_CONSUMER,
++ * DL_FLAG_AUTOREMOVE_SUPPLIER, or DL_FLAG_AUTOPROBE_CONSUMER set in @flags at
++ * the same time is invalid and will cause NULL to be returned upfront.
++ * However, if a device link between the given @consumer and @supplier pair
++ * exists already when this function is called for them, the existing link will
++ * be returned regardless of its current type and status (the link's flags may
++ * be modified then).  The caller of this function is then expected to treat
++ * the link as though it has just been created, so (in particular) if
++ * DL_FLAG_STATELESS was passed in @flags, the link needs to be released
++ * explicitly when not needed any more (as stated above).
++ *
++ * A side effect of the link creation is re-ordering of dpm_list and the
++ * devices_kset list by moving the consumer device and all devices depending
++ * on it to the ends of these lists (that does not happen to devices that have
++ * not been registered when this function is called).
++ *
++ * The supplier device is required to be registered when this function is called
++ * and NULL will be returned if that is not the case.  The consumer device need
++ * not be registered, however.
++ */
++struct device_link *device_link_add(struct device *consumer,
++				    struct device *supplier, u32 flags)
++{
++	return device_link_add_internal(consumer, supplier, flags, NULL);
++}
+ EXPORT_SYMBOL_GPL(device_link_add);
+ 
+ static void __device_link_del(struct kref *kref)
+@@ -2172,6 +2181,7 @@
+ 				     struct fwnode_link *link)
+ {
+ 	struct device *sup_dev;
++	bool skipped = false;
+ 	int ret = 0;
+ 	u32 flags;
+ 
+@@ -2236,7 +2246,13 @@
+ 			goto out;
+ 		}
+ 
+-		if (con != sup_dev && !device_link_add(con, sup_dev, flags)) {
++		if (con != sup_dev &&
++		    !device_link_add_internal(con, sup_dev, flags, &skipped)) {
++			if (skipped) {
++				dev_info(con, "Already probed, sync-only link to %s unnecessary for %pfwf\n",
++					 dev_name(sup_dev), link->consumer);
++				goto out;
++			}
+ 			dev_err(con, "Failed to create device link (0x%x) with supplier %s for %pfwf\n",
+ 				flags, dev_name(sup_dev), link->consumer);
+ 			ret = -EINVAL;
+--- a/drivers/clk/qcom/gcc-msm8916.c
++++ b/drivers/clk/qcom/gcc-msm8916.c
+@@ -1137,7 +1137,7 @@
+ 	F(25000000, P_GPLL0, 16, 1, 2),
+ 	F(50000000, P_GPLL0, 16, 0, 0),
+ 	F(100000000, P_GPLL0, 8, 0, 0),
+-	F(177770000, P_GPLL0, 4.5, 0, 0),
++	F(177777777, P_GPLL0, 4.5, 0, 0),
+ 	{ }
+ };
+ 
+--- a/drivers/phy/qualcomm/phy-qcom-usb-hs.c
++++ b/drivers/phy/qualcomm/phy-qcom-usb-hs.c
+@@ -128,8 +128,12 @@
+ 	if (ret)
+ 		goto err_1p8;
+ 
+-	ret = regulator_set_voltage_triplet(uphy->v3p3, 3050000, 3300000,
+-					    3300000);
++	/* A fixed 3.075 V rail satisfies the PHY but cannot provide 3.3 V. */
++	if (regulator_is_supported_voltage(uphy->v3p3, 3300000, 3300000) == 0)
++		ret = regulator_set_voltage(uphy->v3p3, 3050000, 3300000);
++	else
++		ret = regulator_set_voltage_triplet(uphy->v3p3, 3050000,
++						    3300000, 3300000);
+ 	if (ret)
+ 		goto err_3p3;
+ 
+--- a/drivers/remoteproc/qcom_sysmon.c
++++ b/drivers/remoteproc/qcom_sysmon.c
+@@ -8,6 +8,7 @@
+ #include <linux/slab.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
++#include <linux/of.h>
+ #include <linux/of_irq.h>
+ #include <linux/platform_device.h>
+ #include <linux/remoteproc/qcom_rproc.h>
+@@ -81,8 +82,18 @@
+ 			      const struct sysmon_event *event)
+ {
+ 	char req[50];
++	bool legacy_modem;
+ 	int len;
+ 	int ret;
++
++	legacy_modem = !strcmp(event->subsys_name, "modem") &&
++		       !strcmp(sysmon->name, "wcnss") &&
++		       of_device_is_compatible(sysmon->dev->of_node, "qcom,pronto-v2-pil") &&
++		       of_machine_is_compatible("thwc,jz02v10");
++	/* This WCNSS supports only the modem-up and modem-going-down events. */
++	if (legacy_modem && (event->ssr_event == SSCTL_SSR_EVENT_BEFORE_POWERUP ||
++			     event->ssr_event == SSCTL_SSR_EVENT_AFTER_SHUTDOWN))
++		return;
+ 
+ 	len = snprintf(req, sizeof(req), "ssr:%s:%s", event->subsys_name,
+ 		       sysmon_state_string[event->ssr_event]);
+@@ -107,7 +118,9 @@
+ 	}
+ 
+ 	if (!sysmon->ssr_ack)
+-		dev_err(sysmon->dev, "unexpected response to sysmon event\n");
++		dev_err(sysmon->dev, "unexpected response to sysmon event %s\n", req);
++	else if (legacy_modem)
++		dev_info(sysmon->dev, "WCNSS acknowledged %s\n", req);
+ 
+ out_unlock:
+ 	mutex_unlock(&sysmon->lock);
+--- a/drivers/remoteproc/qcom_wcnss.c
++++ b/drivers/remoteproc/qcom_wcnss.c
+@@ -445,27 +445,19 @@
+ {
+ 	const struct wcnss_vreg_info *info = data->vregs;
+ 	struct regulator_bulk_data *bulk;
+-	size_t i, possible_pds = 0, num_vregs = data->num_vregs;
++	size_t i, num_vregs = data->num_vregs;
+ 	int ret;
+-
+-	for (i = 0; i < WCNSS_MAX_PDS; i++)
+-		if (data->pd_names[i])
+-			possible_pds++;
+ 
+ 	/*
+ 	 * If attaching the power domains suceeded we can skip requesting
+ 	 * the regulators for the power domains. For old device trees we need to
+ 	 * reserve extra space to manage them through the regulator interface.
+ 	 */
+-	if (possible_pds >= num_vregs) {
+-		/* Do nothing if vregs do not include PD regulators (pronto-v3) */
+-	} else if (wcnss->num_pds) {
+-		info += wcnss->num_pds;
+-		/* Handle single power domain case */
+-		if (wcnss->num_pds < data->num_pd_vregs)
+-			num_vregs += data->num_pd_vregs - wcnss->num_pds;
+-	} else {
+-		num_vregs += data->num_pd_vregs;
++	if (data->num_pd_vregs) {
++		size_t skip = min_t(size_t, wcnss->num_pds, data->num_pd_vregs);
++
++		info += skip;
++		num_vregs += data->num_pd_vregs - skip;
+ 	}
+ 
+ 	bulk = devm_kcalloc(wcnss->dev,
+--- a/drivers/soc/qcom/smsm.c
++++ b/drivers/soc/qcom/smsm.c
+@@ -378,6 +378,11 @@
+ 	struct smsm_host *host = &smsm->hosts[host_id];
+ 	int ret = 0;
+ 
++	/* SMSM indices follow SMEM host IDs, including holes in mboxes. */
++	if (of_parse_phandle_with_args(smsm->dev->of_node, "mboxes",
++				       "#mbox-cells", host_id, NULL) == -ENOENT)
++		return -ENOENT;
++
+ 	host->mbox_chan = mbox_request_channel(&smsm->mbox_client, host_id);
+ 	if (IS_ERR(host->mbox_chan)) {
+ 		ret = PTR_ERR(host->mbox_chan);
+--- a/init/main.c
++++ b/init/main.c
+@@ -163,6 +163,7 @@
+ 
+ static char *execute_command;
+ static char *ramdisk_execute_command = "/init";
++static bool __initdata rdinit_requested;
+ 
+ /*
+  * Used to generate warnings if static_key manipulation functions are used
+@@ -596,6 +597,7 @@
+ {
+ 	unsigned int i;
+ 
++	rdinit_requested = true;
+ 	ramdisk_execute_command = str;
+ 	/* See "auto" comment in init_setup */
+ 	for (i = 1; i <= MAX_INIT_ARGS; i++)
+@@ -1577,8 +1579,9 @@
+ 	int ramdisk_command_access;
+ 	ramdisk_command_access = init_eaccess(ramdisk_execute_command);
+ 	if (ramdisk_command_access != 0) {
+-		pr_warn("check access for rdinit=%s failed: %i, ignoring\n",
+-			ramdisk_execute_command, ramdisk_command_access);
++		if (rdinit_requested || ramdisk_command_access != -ENOENT)
++			pr_warn("check access for rdinit=%s failed: %i, ignoring\n",
++				ramdisk_execute_command, ramdisk_command_access);
+ 		ramdisk_execute_command = NULL;
+ 		prepare_namespace();
+ 	}

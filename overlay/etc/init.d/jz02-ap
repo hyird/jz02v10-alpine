@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+description="JZ02 Wi-Fi access point"
+supervisor=supervise-daemon
+command=/usr/sbin/hostapd
+command_args="-q /etc/jz02/hostapd.conf"
+respawn_delay=3
+depend() {
+    need localmount
+    after udev-settle modules sshd
+}
+start_pre() {
+    [ -s /etc/jz02/hostapd.conf ] || return 1
+    local n=0
+    while [ ! -d /sys/class/net/wlan0 ]; do
+        n=$((n + 1))
+        [ "$n" -lt 30 ] || return 1
+        sleep 1
+    done
+    nft -f /etc/jz02/ap.nft || return 1
+    ip link set dev wlan0 up || return 1
+    ip addr replace 192.168.78.1/24 dev wlan0 || return 1
+    echo 1 >/proc/sys/net/ipv4/ip_forward
+}
+stop_post() {
+    ip addr del 192.168.78.1/24 dev wlan0 2>/dev/null || :
+    nft delete table ip jz02_ap 2>/dev/null || :
+}

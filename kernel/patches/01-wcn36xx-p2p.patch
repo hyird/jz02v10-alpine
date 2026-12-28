@@ -1,0 +1,580 @@
+--- a/drivers/net/wireless/ath/wcn36xx/main.c
++++ b/drivers/net/wireless/ath/wcn36xx/main.c
+@@ -284,6 +284,20 @@
+ 
+ 	wcn36xx_dbg(WCN36XX_DBG_MAC, "mac stop\n");
+ 
++	cancel_delayed_work_sync(&wcn->roc_work);
++	mutex_lock(&wcn->conf_mutex);
++	if (wcn->roc_active) {
++		if (wcn->roc_hw_channel)
++			wcn36xx_smd_end_scan(wcn, wcn->roc_hw_channel);
++		if (wcn->sw_scan_init)
++			wcn36xx_smd_finish_scan(wcn, HAL_SYS_MODE_SCAN, wcn->roc_vif);
++		wcn->roc_active = false;
++		wcn->roc_hw_channel = 0;
++		wcn->roc_vif = NULL;
++		wcn->roc_channel = NULL;
++	}
++	mutex_unlock(&wcn->conf_mutex);
++
+ 	mutex_lock(&wcn->scan_lock);
+ 	if (wcn->scan_req) {
+ 		struct cfg80211_scan_info scan_info = {
+@@ -355,6 +369,8 @@
+ 
+ 	list_for_each_entry(tmp, &wcn->vif_list, list) {
+ 		vif = wcn36xx_priv_to_vif(tmp);
++		if (vif->type == NL80211_IFTYPE_P2P_DEVICE)
++			continue;
+ 		wcn36xx_smd_switch_channel(wcn, vif, ch);
+ 	}
+ 
+@@ -405,7 +421,7 @@
+ 				}
+ 			}
+ 			wcn36xx_smd_start_scan(wcn, ch);
+-		} else {
++		} else if (!wcn->roc_active) {
+ 			wcn36xx_change_opchannel(wcn, ch);
+ 		}
+ 	}
+@@ -712,6 +728,118 @@
+ 	wcn->sw_scan = false;
+ 	wcn->sw_scan_opchannel = 0;
+ }
++
++static void wcn36xx_roc_work(struct work_struct *work)
++{
++	struct wcn36xx *wcn = container_of(work, struct wcn36xx, roc_work.work);
++	bool expired = false;
++
++	mutex_lock(&wcn->conf_mutex);
++	if (wcn->roc_active) {
++		wcn36xx_dbg(WCN36XX_DBG_MAC, "roc expired on ch %u\n",
++			    wcn->roc_hw_channel);
++		if (wcn->roc_hw_channel)
++			wcn36xx_smd_end_scan(wcn, wcn->roc_hw_channel);
++		if (wcn->sw_scan_init)
++			wcn36xx_smd_finish_scan(wcn, HAL_SYS_MODE_SCAN,
++						wcn->roc_vif);
++		wcn->roc_active = false;
++		wcn->roc_hw_channel = 0;
++		wcn->roc_vif = NULL;
++		wcn->roc_channel = NULL;
++		expired = true;
++	}
++	mutex_unlock(&wcn->conf_mutex);
++
++	if (expired)
++		ieee80211_remain_on_channel_expired(wcn->hw);
++}
++
++static int wcn36xx_remain_on_channel(struct ieee80211_hw *hw,
++				     struct ieee80211_vif *vif,
++				     struct ieee80211_channel *chan,
++				     int duration,
++				     enum ieee80211_roc_type type)
++{
++	struct wcn36xx *wcn = hw->priv;
++	u8 ch = HW_VALUE_CHANNEL(chan->hw_value);
++	int ret;
++
++	wcn36xx_dbg(WCN36XX_DBG_MAC,
++		    "mac remain_on_channel vif %p ch %u dur %d type %d\n",
++		    vif, ch, duration, type);
++
++	cancel_delayed_work_sync(&wcn->roc_work);
++
++	mutex_lock(&wcn->conf_mutex);
++	if (wcn->sw_scan) {
++		mutex_unlock(&wcn->conf_mutex);
++		return -EBUSY;
++	}
++
++	if (wcn->roc_active) {
++		if (wcn->roc_hw_channel)
++			wcn36xx_smd_end_scan(wcn, wcn->roc_hw_channel);
++		if (wcn->sw_scan_init)
++			wcn36xx_smd_finish_scan(wcn, HAL_SYS_MODE_SCAN,
++						wcn->roc_vif);
++		wcn->roc_active = false;
++		wcn->roc_hw_channel = 0;
++		wcn->roc_vif = NULL;
++		wcn->roc_channel = NULL;
++	}
++
++	ret = wcn36xx_smd_init_scan(wcn, HAL_SYS_MODE_SCAN, vif);
++	if (ret) {
++		mutex_unlock(&wcn->conf_mutex);
++		return ret;
++	}
++
++	ret = wcn36xx_smd_start_scan(wcn, ch);
++	if (ret) {
++		wcn36xx_smd_finish_scan(wcn, HAL_SYS_MODE_SCAN, vif);
++		mutex_unlock(&wcn->conf_mutex);
++		return ret;
++	}
++
++	wcn->roc_active = true;
++	wcn->roc_vif = vif;
++	wcn->roc_channel = chan;
++	wcn->roc_hw_channel = ch;
++	mutex_unlock(&wcn->conf_mutex);
++
++	ieee80211_ready_on_channel(hw);
++	ieee80211_queue_delayed_work(hw, &wcn->roc_work,
++				     msecs_to_jiffies(duration));
++	return 0;
++}
++
++static int wcn36xx_cancel_remain_on_channel(struct ieee80211_hw *hw,
++					    struct ieee80211_vif *vif)
++{
++	struct wcn36xx *wcn = hw->priv;
++
++	wcn36xx_dbg(WCN36XX_DBG_MAC, "mac cancel_remain_on_channel vif %p\n",
++		    vif);
++
++	cancel_delayed_work_sync(&wcn->roc_work);
++
++	mutex_lock(&wcn->conf_mutex);
++	if (wcn->roc_active) {
++		if (wcn->roc_hw_channel)
++			wcn36xx_smd_end_scan(wcn, wcn->roc_hw_channel);
++		if (wcn->sw_scan_init)
++			wcn36xx_smd_finish_scan(wcn, HAL_SYS_MODE_SCAN,
++						wcn->roc_vif);
++		wcn->roc_active = false;
++		wcn->roc_hw_channel = 0;
++		wcn->roc_vif = NULL;
++		wcn->roc_channel = NULL;
++	}
++	mutex_unlock(&wcn->conf_mutex);
++	return 0;
++}
++
+ 
+ static void wcn36xx_update_allowed_rates(struct ieee80211_sta *sta,
+ 					 enum nl80211_band band)
+@@ -942,7 +1070,24 @@
+ 				wcn36xx_err("failed to alloc beacon skb\n");
+ 				goto out;
+ 			}
+-			wcn36xx_smd_send_beacon(wcn, vif, skb, tim_off, 0);
++			{
++				u16 p2p_off = 0;
++				if (vif->p2p && skb->len > 36) {
++					const u8 *ie = skb->data + 36;
++					const u8 *end = skb->data + skb->len;
++					while (ie + 2 <= end && ie + 2 + ie[1] <= end) {
++						if (ie[0] == WLAN_EID_VENDOR_SPECIFIC &&
++						    ie[1] >= 4 &&
++						    ie[2] == 0x50 && ie[3] == 0x6f &&
++						    ie[4] == 0x9a && ie[5] == 0x09) {
++							p2p_off = (u16)(ie - skb->data);
++							break;
++						}
++						ie += 2 + ie[1];
++					}
++				}
++				wcn36xx_smd_send_beacon(wcn, vif, skb, tim_off, p2p_off);
++			}
+ 			dev_kfree_skb(skb);
+ 
+ 			if (vif->type == NL80211_IFTYPE_ADHOC ||
+@@ -985,10 +1130,35 @@
+ 	struct wcn36xx_vif *vif_priv = wcn36xx_vif_to_priv(vif);
+ 	wcn36xx_dbg(WCN36XX_DBG_MAC, "mac remove interface vif %p\n", vif);
+ 
++	cancel_delayed_work_sync(&wcn->roc_work);
++
+ 	mutex_lock(&wcn->conf_mutex);
+ 
++	if (wcn->roc_active && wcn->roc_vif == vif) {
++		if (wcn->roc_hw_channel)
++			wcn36xx_smd_end_scan(wcn, wcn->roc_hw_channel);
++		if (wcn->sw_scan_init)
++			wcn36xx_smd_finish_scan(wcn, HAL_SYS_MODE_SCAN, vif);
++		wcn->roc_active = false;
++		wcn->roc_hw_channel = 0;
++		wcn->roc_vif = NULL;
++		wcn->roc_channel = NULL;
++	}
++
+ 	list_del(&vif_priv->list);
+-	wcn36xx_smd_delete_sta_self(wcn, vif->addr);
++	{
++		struct wcn36xx_vif *other;
++		bool addr_in_use = false;
++
++		list_for_each_entry(other, &wcn->vif_list, list) {
++			if (ether_addr_equal(wcn36xx_priv_to_vif(other)->addr, vif->addr)) {
++				addr_in_use = true;
++				break;
++			}
++		}
++		if (!addr_in_use)
++			wcn36xx_smd_delete_sta_self(wcn, vif->addr);
++	}
+ 
+ 	mutex_unlock(&wcn->conf_mutex);
+ }
+@@ -998,14 +1168,17 @@
+ {
+ 	struct wcn36xx *wcn = hw->priv;
+ 	struct wcn36xx_vif *vif_priv = wcn36xx_vif_to_priv(vif);
+-
+-	wcn36xx_dbg(WCN36XX_DBG_MAC, "mac add interface vif %p type %d\n",
+-		    vif, vif->type);
++	struct wcn36xx_vif *tmp, *shared = NULL;
++	int bss_vifs = 0;
++
++	wcn36xx_dbg(WCN36XX_DBG_MAC, "mac add interface vif %p type %d p2p %d\n",
++		    vif, vif->type, vif->p2p);
+ 
+ 	if (!(NL80211_IFTYPE_STATION == vif->type ||
+ 	      NL80211_IFTYPE_AP == vif->type ||
+ 	      NL80211_IFTYPE_ADHOC == vif->type ||
+-	      NL80211_IFTYPE_MESH_POINT == vif->type)) {
++	      NL80211_IFTYPE_MESH_POINT == vif->type ||
++	      NL80211_IFTYPE_P2P_DEVICE == vif->type)) {
+ 		wcn36xx_warn("Unsupported interface type requested: %d\n",
+ 			     vif->type);
+ 		return -EOPNOTSUPP;
+@@ -1013,11 +1186,58 @@
+ 
+ 	mutex_lock(&wcn->conf_mutex);
+ 
++	list_for_each_entry(tmp, &wcn->vif_list, list) {
++		struct ieee80211_vif *tvif = wcn36xx_priv_to_vif(tmp);
++		if (tvif->type != NL80211_IFTYPE_P2P_DEVICE)
++			bss_vifs++;
++		if (ether_addr_equal(tvif->addr, vif->addr))
++			shared = tmp;
++	}
++	if (vif->type != NL80211_IFTYPE_P2P_DEVICE && bss_vifs >= 2) {
++		mutex_unlock(&wcn->conf_mutex);
++		return -EBUSY;
++	}
++
+ 	vif_priv->bss_index = WCN36XX_HAL_BSS_INVALID_IDX;
++	vif_priv->bss_type = WCN36XX_HAL_INFRASTRUCTURE_MODE;
+ 	INIT_LIST_HEAD(&vif_priv->sta_list);
+ 	list_add(&vif_priv->list, &wcn->vif_list);
+-	wcn36xx_smd_add_sta_self(wcn, vif);
+-
++	if (shared) {
++		vif_priv->self_sta_index = shared->self_sta_index;
++		vif_priv->self_dpu_desc_index = shared->self_dpu_desc_index;
++		vif_priv->self_ucast_dpu_sign = shared->self_ucast_dpu_sign;
++	} else {
++		wcn36xx_smd_add_sta_self(wcn, vif);
++	}
++
++	mutex_unlock(&wcn->conf_mutex);
++
++	return 0;
++}
++
++static int wcn36xx_change_interface(struct ieee80211_hw *hw,
++				    struct ieee80211_vif *vif,
++				    enum nl80211_iftype new_type,
++				    bool p2p)
++{
++	struct wcn36xx *wcn = hw->priv;
++	struct wcn36xx_vif *vif_priv = wcn36xx_vif_to_priv(vif);
++
++	wcn36xx_dbg(WCN36XX_DBG_MAC,
++		    "mac change interface vif %p type %d->%d p2p %d->%d\n",
++		    vif, vif->type, new_type, vif->p2p, p2p);
++
++	if (!(new_type == NL80211_IFTYPE_STATION ||
++	      new_type == NL80211_IFTYPE_AP ||
++	      new_type == NL80211_IFTYPE_ADHOC ||
++	      new_type == NL80211_IFTYPE_MESH_POINT))
++		return -EOPNOTSUPP;
++
++	mutex_lock(&wcn->conf_mutex);
++	if (vif_priv->bss_index != WCN36XX_HAL_BSS_INVALID_IDX)
++		wcn36xx_smd_delete_bss(wcn, vif);
++	vif->type = new_type;
++	vif->p2p = p2p;
+ 	mutex_unlock(&wcn->conf_mutex);
+ 
+ 	return 0;
+@@ -1355,6 +1575,7 @@
+ 	.start			= wcn36xx_start,
+ 	.stop			= wcn36xx_stop,
+ 	.add_interface		= wcn36xx_add_interface,
++	.change_interface	= wcn36xx_change_interface,
+ 	.remove_interface	= wcn36xx_remove_interface,
+ #ifdef CONFIG_PM
+ 	.suspend		= wcn36xx_suspend,
+@@ -1371,6 +1592,8 @@
+ 	.cancel_hw_scan		= wcn36xx_cancel_hw_scan,
+ 	.sw_scan_start		= wcn36xx_sw_scan_start,
+ 	.sw_scan_complete	= wcn36xx_sw_scan_complete,
++	.remain_on_channel	= wcn36xx_remain_on_channel,
++	.cancel_remain_on_channel = wcn36xx_cancel_remain_on_channel,
+ 	.bss_info_changed	= wcn36xx_bss_info_changed,
+ 	.set_rts_threshold	= wcn36xx_set_rts_threshold,
+ 	.sta_add		= wcn36xx_sta_add,
+@@ -1415,6 +1638,33 @@
+ 	vht_cap->vht_mcs.tx_mcs_map = vht_cap->vht_mcs.rx_mcs_map;
+ }
+ 
++static const struct ieee80211_iface_limit wcn36xx_iface_limits[] = {
++	{
++		.max = 2,
++		.types = BIT(NL80211_IFTYPE_STATION) |
++			 BIT(NL80211_IFTYPE_P2P_CLIENT),
++	},
++	{
++		.max = 1,
++		.types = BIT(NL80211_IFTYPE_AP) |
++			 BIT(NL80211_IFTYPE_P2P_GO),
++	},
++	{
++		.max = 1,
++		.types = BIT(NL80211_IFTYPE_P2P_DEVICE),
++	},
++};
++
++static const struct ieee80211_iface_combination wcn36xx_iface_combinations[] = {
++	{
++		.limits = wcn36xx_iface_limits,
++		.n_limits = ARRAY_SIZE(wcn36xx_iface_limits),
++		.max_interfaces = 3,
++		.num_different_channels = 1,
++		.beacon_int_infra_match = true,
++	},
++};
++
+ static int wcn36xx_init_ieee80211(struct wcn36xx *wcn)
+ {
+ 	static const u32 cipher_suites[] = {
+@@ -1435,7 +1685,14 @@
+ 	wcn->hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION) |
+ 		BIT(NL80211_IFTYPE_AP) |
+ 		BIT(NL80211_IFTYPE_ADHOC) |
+-		BIT(NL80211_IFTYPE_MESH_POINT);
++		BIT(NL80211_IFTYPE_MESH_POINT) |
++		BIT(NL80211_IFTYPE_P2P_CLIENT) |
++		BIT(NL80211_IFTYPE_P2P_GO) |
++		BIT(NL80211_IFTYPE_P2P_DEVICE);
++	wcn->hw->wiphy->iface_combinations = wcn36xx_iface_combinations;
++	wcn->hw->wiphy->n_iface_combinations = ARRAY_SIZE(wcn36xx_iface_combinations);
++	wcn->hw->wiphy->max_remain_on_channel_duration = 5000;
++	wcn->hw->wiphy->flags |= WIPHY_FLAG_HAS_REMAIN_ON_CHANNEL;
+ 
+ 	wcn->hw->wiphy->bands[NL80211_BAND_2GHZ] = &wcn_band_2ghz;
+ 	if (wcn->rf_id != RF_IRIS_WCN3620)
+@@ -1582,6 +1839,7 @@
+ 	mutex_init(&wcn->conf_mutex);
+ 	mutex_init(&wcn->hal_mutex);
+ 	mutex_init(&wcn->scan_lock);
++	INIT_DELAYED_WORK(&wcn->roc_work, wcn36xx_roc_work);
+ 	__skb_queue_head_init(&wcn->amsdu);
+ 
+ 	wcn->hal_buf = devm_kmalloc(wcn->dev, WCN36XX_HAL_BUF_SIZE, GFP_KERNEL);
+--- a/drivers/net/wireless/ath/wcn36xx/smd.c
++++ b/drivers/net/wireless/ath/wcn36xx/smd.c
+@@ -398,7 +398,7 @@
+ 	sta_params->mimo_ps = WCN36XX_HAL_HT_MIMO_PS_STATIC;
+ 	sta_params->max_ampdu_duration = 0;
+ 	sta_params->bssid_index = vif_priv->bss_index;
+-	sta_params->p2p = 0;
++	sta_params->p2p = vif->p2p ? 1 : 0;
+ 
+ 	if (sta) {
+ 		sta_priv = wcn36xx_sta_to_priv(sta);
+@@ -696,20 +696,26 @@
+ int wcn36xx_smd_init_scan(struct wcn36xx *wcn, enum wcn36xx_hal_sys_mode mode,
+ 			  struct ieee80211_vif *vif)
+ {
+-	struct wcn36xx_vif *vif_priv = wcn36xx_vif_to_priv(vif);
++	struct wcn36xx_vif *tmp;
+ 	struct wcn36xx_hal_init_scan_req_msg msg_body;
++	u8 active_count = 0;
+ 	int ret;
+ 
+ 	mutex_lock(&wcn->hal_mutex);
+ 	INIT_HAL_MSG(msg_body, WCN36XX_HAL_INIT_SCAN_REQ);
+ 
+ 	msg_body.mode = mode;
+-	if (vif_priv->bss_index != WCN36XX_HAL_BSS_INVALID_IDX) {
+-		/* Notify BSSID with null DATA packet */
++	list_for_each_entry(tmp, &wcn->vif_list, list) {
++		if (tmp->bss_index != WCN36XX_HAL_BSS_INVALID_IDX &&
++		    active_count < WCN36XX_HAL_NUM_BSSID) {
++			msg_body.scan_entry.bss_index[active_count++] = tmp->bss_index;
++		}
++	}
++	if (active_count > 0) {
++		/* Notify all active BSSIDs with null DATA packet / NoA */
+ 		msg_body.frame_type = 2;
+ 		msg_body.notify = 1;
+-		msg_body.scan_entry.bss_index[0] = vif_priv->bss_index;
+-		msg_body.scan_entry.active_bss_count = 1;
++		msg_body.scan_entry.active_bss_count = active_count;
+ 	}
+ 
+ 	PREPARE_HAL_BUF(wcn->hal_buf, msg_body);
+@@ -798,8 +804,9 @@
+ 			    enum wcn36xx_hal_sys_mode mode,
+ 			    struct ieee80211_vif *vif)
+ {
+-	struct wcn36xx_vif *vif_priv = wcn36xx_vif_to_priv(vif);
++	struct wcn36xx_vif *tmp;
+ 	struct wcn36xx_hal_finish_scan_req_msg msg_body;
++	u8 active_count = 0;
+ 	int ret;
+ 
+ 	mutex_lock(&wcn->hal_mutex);
+@@ -807,12 +814,17 @@
+ 
+ 	msg_body.mode = mode;
+ 	msg_body.oper_channel = WCN36XX_HW_CHANNEL(wcn);
+-	if (vif_priv->bss_index != WCN36XX_HAL_BSS_INVALID_IDX) {
+-		/* Notify BSSID with null data packet */
++	list_for_each_entry(tmp, &wcn->vif_list, list) {
++		if (tmp->bss_index != WCN36XX_HAL_BSS_INVALID_IDX &&
++		    active_count < WCN36XX_HAL_NUM_BSSID) {
++			msg_body.scan_entry.bss_index[active_count++] = tmp->bss_index;
++		}
++	}
++	if (active_count > 0) {
++		/* Notify all active BSSIDs with null data packet */
+ 		msg_body.notify = 1;
+ 		msg_body.frame_type = 2;
+-		msg_body.scan_entry.bss_index[0] = vif_priv->bss_index;
+-		msg_body.scan_entry.active_bss_count = 1;
++		msg_body.scan_entry.active_bss_count = active_count;
+ 	}
+ 
+ 	PREPARE_HAL_BUF(wcn->hal_buf, msg_body);
+@@ -860,8 +872,9 @@
+ 	msg_body->max_ch_time = 100;
+ 	msg_body->scan_hidden = 1;
+ 	memcpy(msg_body->mac, vif->addr, ETH_ALEN);
+-	msg_body->bss_type = vif_priv->bss_type;
+-	msg_body->p2p_search = vif->p2p;
++	msg_body->bss_type = (vif->type == NL80211_IFTYPE_P2P_DEVICE) ?
++		WCN36XX_HAL_INFRASTRUCTURE_MODE : vif_priv->bss_type;
++	msg_body->p2p_search = (vif->p2p || vif->type == NL80211_IFTYPE_P2P_DEVICE) ? 1 : 0;
+ 
+ 	msg_body->num_ssid = min_t(u8, req->n_ssids, ARRAY_SIZE(msg_body->ssids));
+ 	for (i = 0; i < msg_body->num_ssid; i++) {
+@@ -1601,16 +1614,18 @@
+ 	if (vif->type == NL80211_IFTYPE_STATION) {
+ 		bss->bss_type = WCN36XX_HAL_INFRASTRUCTURE_MODE;
+ 
+-		/* STA */
++		/* STA / P2P Client */
+ 		bss->oper_mode = 1;
+-		bss->wcn36xx_hal_persona = WCN36XX_HAL_STA_MODE;
++		bss->wcn36xx_hal_persona = vif->p2p ?
++			WCN36XX_HAL_P2P_CLIENT_MODE : WCN36XX_HAL_STA_MODE;
+ 	} else if (vif->type == NL80211_IFTYPE_AP ||
+ 		   vif->type == NL80211_IFTYPE_MESH_POINT) {
+ 		bss->bss_type = WCN36XX_HAL_INFRA_AP_MODE;
+ 
+-		/* AP */
++		/* AP / P2P GO */
+ 		bss->oper_mode = 0;
+-		bss->wcn36xx_hal_persona = WCN36XX_HAL_STA_SAP_MODE;
++		bss->wcn36xx_hal_persona = vif->p2p ?
++			WCN36XX_HAL_P2P_GO_MODE : WCN36XX_HAL_STA_SAP_MODE;
+ 	} else if (vif->type == NL80211_IFTYPE_ADHOC) {
+ 		bss->bss_type = WCN36XX_HAL_IBSS_MODE;
+ 
+@@ -1998,6 +2013,8 @@
+ 		msg_body.tim_ie_offset = 256;
+ 	else
+ 		msg_body.tim_ie_offset = tim_off+4;
++	if (p2p_off > 0 && pad > 0 && p2p_off > tim_off)
++		p2p_off += pad;
+ 	msg_body.p2p_ie_offset = p2p_off;
+ 	PREPARE_HAL_BUF(wcn->hal_buf, msg_body);
+ 
+@@ -2441,6 +2458,8 @@
+ 	INIT_HAL_MSG(msg_body, WCN36XX_HAL_FEATURE_CAPS_EXCHANGE_REQ);
+ 
+ 	wcn36xx_firmware_set_feat_caps(msg_body.feat_caps, STA_POWERSAVE);
++	wcn36xx_firmware_set_feat_caps(msg_body.feat_caps, P2P);
++	wcn36xx_firmware_set_feat_caps(msg_body.feat_caps, P2P_GO_NOA_DECOUPLE_INIT_SCAN);
+ 	if (wcn->rf_id == RF_IRIS_WCN3680) {
+ 		wcn36xx_firmware_set_feat_caps(msg_body.feat_caps, DOT11AC);
+ 		wcn36xx_firmware_set_feat_caps(msg_body.feat_caps, WLAN_CH144);
+@@ -3362,6 +3381,7 @@
+ 	case WCN36XX_HAL_EXIT_IMPS_RSP:
+ 	case WCN36XX_HAL_UPDATE_CHANNEL_LIST_RSP:
+ 	case WCN36XX_HAL_ADD_BCN_FILTER_RSP:
++	case WCN36XX_HAL_SET_P2P_GONOA_RSP:
+ 		if (len > WCN36XX_HAL_BUF_SIZE) {
+ 			wcn36xx_warn("HAL response too large: %d\n", len);
+ 			break;
+@@ -3379,6 +3399,8 @@
+ 	case WCN36XX_HAL_DELETE_STA_CONTEXT_IND:
+ 	case WCN36XX_HAL_PRINT_REG_INFO_IND:
+ 	case WCN36XX_HAL_SCAN_OFFLOAD_IND:
++	case WCN36XX_HAL_P2P_NOA_ATTR_IND:
++	case WCN36XX_HAL_P2P_NOA_START_IND:
+ 		msg_ind = kmalloc(struct_size(msg_ind, msg, len), GFP_ATOMIC);
+ 		if (!msg_ind) {
+ 			wcn36xx_err("Run out of memory while handling SMD_EVENT (%d)\n",
+@@ -3432,6 +3454,8 @@
+ 		case WCN36XX_HAL_COEX_IND:
+ 		case WCN36XX_HAL_DEL_BA_IND:
+ 		case WCN36XX_HAL_AVOID_FREQ_RANGE_IND:
++		case WCN36XX_HAL_P2P_NOA_ATTR_IND:
++		case WCN36XX_HAL_P2P_NOA_START_IND:
+ 			break;
+ 		case WCN36XX_HAL_OTA_TX_COMPL_IND:
+ 			wcn36xx_smd_tx_compl_ind(wcn,
+--- a/drivers/net/wireless/ath/wcn36xx/txrx.c
++++ b/drivers/net/wireless/ath/wcn36xx/txrx.c
+@@ -603,15 +603,23 @@
+ 				bool bcast)
+ {
+ 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
++	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+ 	struct wcn36xx_vif *__vif_priv =
+ 		get_vif_by_addr(wcn, hdr->addr2);
++
++	if (!__vif_priv && info->control.vif)
++		__vif_priv = wcn36xx_vif_to_priv(info->control.vif);
++	if (!__vif_priv && !list_empty(&wcn->vif_list))
++		__vif_priv = list_first_entry(&wcn->vif_list, struct wcn36xx_vif, list);
++
+ 	bd->sta_index = __vif_priv->self_sta_index;
+ 	bd->dpu_desc_idx = __vif_priv->self_dpu_desc_index;
+ 	bd->dpu_ne = 1;
+ 
+-	/* default rate for unicast */
++	/* P2P requires OFDM (no CCK) rates for management/action frames */
+ 	if (ieee80211_is_mgmt(hdr->frame_control))
+-		bd->bd_rate = (WCN36XX_BAND(wcn) == NL80211_BAND_5GHZ) ?
++		bd->bd_rate = (WCN36XX_BAND(wcn) == NL80211_BAND_5GHZ ||
++			       (info->flags & IEEE80211_TX_CTL_NO_CCK_RATE)) ?
+ 			WCN36XX_BD_RATE_CTRL :
+ 			WCN36XX_BD_RATE_MGMT;
+ 	else if (ieee80211_is_ctl(hdr->frame_control))
+--- a/drivers/net/wireless/ath/wcn36xx/wcn36xx.h
++++ b/drivers/net/wireless/ath/wcn36xx/wcn36xx.h
+@@ -266,6 +266,13 @@
+ 	struct mutex		scan_lock;
+ 	bool			scan_aborted;
+ 
++	/* Remain-on-channel (P2P / off-channel) */
++	struct delayed_work	roc_work;
++	struct ieee80211_vif	*roc_vif;
++	struct ieee80211_channel *roc_channel;
++	u8			roc_hw_channel;
++	bool			roc_active;
++
+ 	/* DXE channels */
+ 	struct wcn36xx_dxe_ch	dxe_tx_l_ch;	/* TX low */
+ 	struct wcn36xx_dxe_ch	dxe_tx_h_ch;	/* TX high */

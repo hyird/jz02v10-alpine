@@ -1,0 +1,26 @@
+#!/sbin/openrc-run
+description="JZ02_V10 direct QMI over BAM-DMUX"
+supervisor=supervise-daemon
+command=/usr/local/sbin/jz
+command_args=daemon
+respawn_delay=5
+respawn_max=0
+retry="TERM/55/KILL/5"
+depend() {
+    need rmtfs
+    after udev-settle jz02-usb sshd
+}
+start_pre() {
+    local n=0
+    if pidof ModemManager qmi-proxy >/dev/null; then
+        eerror "Existing QMI owner must be stopped first"
+        return 1
+    fi
+    while [ ! -c /dev/wwan0qmi0 ] || [ ! -r /sys/class/net/wwan0/dev_port ]; do
+        n=$((n+1))
+        [ "$n" -lt 55 ] || break
+        sleep 1
+    done
+    # Keep supervision active if the modem needs more time.
+    return 0
+}

@@ -1,0 +1,34 @@
+#!/sbin/openrc-run
+description="Mount Qualcomm firmware and this board's calibration before udev"
+depend() {
+    need devfs sysfs
+    before procfs udev udev-trigger modules rmtfs
+}
+mount_persist() {
+    # Check the calibration partition boundaries before mounting it.
+    [ "$(cat /sys/class/block/mmcblk0p12/start 2>/dev/null)" = 19528 ] || return 1
+    [ "$(cat /sys/class/block/mmcblk0p12/size 2>/dev/null)" = 64 ] || return 1
+    mountinfo -q /mnt/persist ||
+        mount -t squashfs -o ro,nosuid,nodev,noexec /dev/mmcblk0p12 /mnt/persist || return 1
+    [ "$(stat -c %s /mnt/persist/WCNSS_qcom_wlan_nv.bin)" = 29816 ] &&
+        [ "$(stat -c %s /mnt/persist/.bt_nv.bin)" = 9 ]
+}
+start() {
+    local dir=/lib/jz02-radio
+    modprobe squashfs || return 1
+    # Leave USB and the modem usable for recovery if WLAN calibration is missing.
+    mount_persist || ewarn "Missing or invalid p12 persist. Restore this board's calibration."
+    if mountinfo -q "$dir"; then [ -s "$dir/modem.mdt" ] && [ -s "$dir/wcnss.mdt" ]; return $?; fi
+    ebegin "Mounting Qualcomm firmware"
+    mount -t squashfs -o ro,nodev,nosuid,noexec,loop /lib/radio.sqfs "$dir" &&
+        [ -s "$dir/mba.mbn" ] && [ -s "$dir/modem.mdt" ] && [ -s "$dir/wcnss.mdt" ]
+    eend $?
+}
+start_post() {
+    [ -s /lib/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin ] || return 0
+    modprobe qcom_wcnss_pil && modprobe wcn36xx
+}
+stop() {
+    if mountinfo -q /mnt/persist; then umount /mnt/persist || return 1; fi
+    if mountinfo -q /lib/jz02-radio; then umount /lib/jz02-radio; fi
+}

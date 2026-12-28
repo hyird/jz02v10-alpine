@@ -1,0 +1,2 @@
+*.bin binary
+partitions.csv -text whitespace=cr-at-eol

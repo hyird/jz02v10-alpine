@@ -1,0 +1,2 @@
+rc_need="jz02-usb"
+key_types_to_generate="ed25519"

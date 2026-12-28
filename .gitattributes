@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
+kernel/config text eol=lf
+overlay/etc/init.d/* text eol=lf
