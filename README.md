@@ -92,6 +92,12 @@ jz rndis
 jz apn
 ```
 
+## 热点实机检查
+
+[WCN36xx 发送状态补丁](kernel/patches/04-wcn36xx-tx-status.patch) 将固件回执的等待上限从 100 毫秒改为 500 毫秒。实机测到部分管理帧的回执耗时约 140 毫秒。回执不带帧编号，过早超时会让驱动把迟到的回执交给下一帧，或报告 `Spurious TX complete indication`。正常收到回执后队列立即恢复。
+
+验证时，先让手机重新连接热点并访问网页。通过 USB 登录后，运行 `iw dev wlan0 station dump` 和 `nft list chain ip jz02_ap forward`，确认有客户端接入，双向转发计数随访问增加。将 [radio-verify.sh](tests/radio-verify.sh) 复制到设备上运行，检查本次启动以来的内核日志。脚本本身不触发客户端接入。
+
 ## 构建机检查
 
 在 Linux 构建机运行以下命令，检查脚本、内核配置、网络配置、固件校验值和分区表。无需连接设备。
@@ -104,7 +110,7 @@ bash tests/check.sh
 
 | 路径 | 内容 |
 | --- | --- |
-| [kernel](kernel) | 完整 Kconfig 配置、板级 DTS、按顺序应用的 3 组补丁 |
+| [kernel](kernel) | 完整 Kconfig 配置、板级 DTS、按文件名顺序应用的[内核补丁](kernel/patches) |
 | [jz](jz) | C 入口、QMI 事务、数据链路、USB、命令分发和 libqmi 消息清单 |
 | [overlay](overlay) | Alpine 的 OpenRC、udev、dnsmasq、nftables、SSH 和 APK 配置 |
 | [partitions](partitions) | 分区表及按分区长度补零的 [OpenStick v1](https://github.com/OpenStick/OpenStick/releases/tag/v1) 引导镜像 |
