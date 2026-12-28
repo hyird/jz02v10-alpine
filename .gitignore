@@ -1,18 +1,22 @@
-# Local builds and dependency archives
+# Build directories and downloads
 /build/
 /out/
+/out-*/
 /dist/
 /downloads/
 /sysroot/
-/firmware/
-/recovery/
-/backups/
+
+# Build products, firmware and archives
 *.o
 *.a
-*.so*
-*.ko*
+*.so
+*.so.*
+*.ko
+*.ko.*
 *.img
+*.img.sha256
 *.bin
+*.bin.sha256
 *.elf
 *.mbn
 *.mdt
@@ -21,21 +25,41 @@
 *.sqfs
 *.apk
 *.ext4
-*.tar*
-*.cpio*
+*.tar
+*.tar.*
+*.tgz
+*.cpio
+*.cpio.*
 *.gz
 *.xz
 *.zip
 *.7z
-*.log
-__pycache__/
-*.py[cod]
+
+# Required inputs listed in board/SHA256SUMS and partitions/SHA256SUMS
+!/board/radio.sqfs
+!/board/venus.mbn
+!/partitions/gpt-primary.bin
+!/partitions/gpt-backup.bin
+!/partitions/bootchain/aboot.bin
+!/partitions/bootchain/cdt.bin
+!/partitions/bootchain/hyp.bin
+!/partitions/bootchain/rpm.bin
+!/partitions/bootchain/sbl1.bin
+!/partitions/bootchain/tz.bin
+
 # Per-device data and credentials
+/backups/
+/firmware/
+/private/
+/recovery/
+source.sha256
 .env*
 *.pem
 *.key
 *.ppk
+*.pub
 .ssh/
+admin
 id_rsa*
 id_ed25519*
 known_hosts*
@@ -43,18 +67,17 @@ ssh_host_*
 authorized_keys*
 ap.conf
 apn-external
+wifi-password
 wpa_supplicant.conf
 machine-id
 shadow*
 *.leases
 *.qcn
 *.nv
+
+# Local tooling and logs
+*.log
+__pycache__/
+*.py[cod]
 .DS_Store
 Thumbs.db
-
-# Local provisioning inputs
-/private/
-wifi-password
-admin
-admin.pub
-*.pub

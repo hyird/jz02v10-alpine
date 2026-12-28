@@ -2,15 +2,16 @@
 # Called by build.sh. Never populate from an installed system or live data.
 set -euo pipefail
 : "${WORK:?}" "${REPO:?}" "${DIST:?}"
+source "$REPO/scripts/sources.sh"
 cd "$WORK"
 export R="$WORK/root" T="$WORK/host"
 mkdir "$R" "$T" extras sysroot vim
 mkdir -p "$T/usr/bin"
 cp "$(command -v qemu-aarch64-static)" "$T/usr/bin/"
-tar xzf "$DIST/$MINI" --numeric-owner -C "$R"
+tar xzf "$DIST/$MINI_ARCHIVE" --numeric-owner -C "$R"
 mirror=${APK_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}
 [[ "$mirror" == https://* ]]
-printf '%s/v3.25/%s\n' "$mirror" main "$mirror" community > "$R/etc/apk/repositories"
+printf '%s\n' "$mirror/$ALPINE_BRANCH"/{main,community} > "$R/etc/apk/repositories"
 mapfile -t packages < "$REPO/overlay/etc/apk/world"
 apkcmd=(apk --root "$R" --arch aarch64 --keys-dir "$R/etc/apk/keys")
 isolated() { bash "$REPO/scripts/apk-isolated.sh" "$@"; }
@@ -22,7 +23,7 @@ for f in extras/{musl-dev,linux-headers,glib-dev}-*.apk; do
     tar --warning=no-unknown-keyword -xzf "$f" -C sysroot usr
 done
 unset TEST_BUILD
-bash "$REPO/scripts/build-jz.sh" "$WORK/sysroot" "$DIST/$QMI" "$WORK/jz-build"
+bash "$REPO/scripts/build-jz.sh" "$WORK/sysroot" "$DIST/$LIBQMI_ARCHIVE" "$WORK/jz-build"
 install -D -m755 jz-build/jz "$R/usr/local/sbin/jz"
 
 # Keep the terminal editor and common syntax definitions out of the build sysroot.

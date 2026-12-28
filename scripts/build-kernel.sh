@@ -2,9 +2,10 @@
 # Fresh build only. All output stays in the directory supplied by the caller.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
-tarball=$(realpath "${1:?usage: build-kernel.sh linux-6.18.71.tar.xz NEW_OUTPUT_DIR}")
+source "$repo/scripts/sources.sh"
+tarball=$(realpath "${1:?usage: build-kernel.sh $KERNEL_ARCHIVE NEW_OUTPUT_DIR}")
 out=$(realpath -m "${2:?provide an unused output directory}")
-printf '%s  %s\n' d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536 "$tarball" | sha256sum -c -
+verify_archive "$KERNEL_SHA256" "$tarball"
 mkdir "$out"
 src=$out/linux
 obj=$out/obj
@@ -26,7 +27,7 @@ kmake olddefconfig
 kmake -j"${JOBS:-$(nproc)}" Image.gz modules "qcom/$board.dtb"
 kmake INSTALL_MOD_STRIP=1 INSTALL_MOD_PATH="$stage" modules_install
 rel=$(cat "$obj/include/config/kernel.release")
-test "$rel" = '6.18.71-jz02v10'
+test "$rel" = "$KERNEL_VERSION-jz02v10"
 tree="$stage/lib/modules/$rel"
 if [[ -L "$tree/build" ]]; then unlink "$tree/build"; fi
 # Keep drivers used during early firmware setup uncompressed.

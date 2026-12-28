@@ -1,8 +1,0 @@
-!gpt-primary.bin
-!gpt-backup.bin
-!bootchain/aboot.bin
-!bootchain/cdt.bin
-!bootchain/sbl1.bin
-!bootchain/rpm.bin
-!bootchain/tz.bin
-!bootchain/hyp.bin

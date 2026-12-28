@@ -2,3 +2,9 @@
 *.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 kernel/config text eol=lf
 overlay/etc/init.d/* text eol=lf
+
+# Keep the exact bytes covered by the firmware checksums.
+*.bin binary
+*.mbn binary
+*.sqfs binary
+partitions/partitions.csv -text whitespace=cr-at-eol
