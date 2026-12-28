@@ -94,7 +94,17 @@ jz apn
 
 ## 热点实机检查
 
-[WCN36xx 发送状态补丁](kernel/patches/04-wcn36xx-tx-status.patch) 将固件回执的等待上限从 100 毫秒改为 500 毫秒。实机测到部分管理帧的回执耗时约 140 毫秒。回执不带帧编号，过早超时会让驱动把迟到的回执交给下一帧，或报告 `Spurious TX complete indication`。正常收到回执后队列立即恢复。
+[WCN36xx 热点关闭补丁](kernel/patches/04-wcn36xx-ap-stop.patch) 仅针对 WCNSS API 1.5.1.2 的单接口普通热点。热点停止后，驱动恢复仍在用的本机站点记录，使后续关闭网卡时的 `DEL_STA_SELF` 可以正常完成。收发路径保留原有行为，发送回执超时仍为 100 毫秒。
+
+通过 USB 登录并依次运行以下命令，可验证停止热点、关闭网卡和重新启用热点。测试会断开热点客户端。检查本轮新增日志中是否有 `hal_delete_sta_self` 或 `hal_add_sta_self` 错误。
+
+```sh
+rc-service jz02-ap stop
+ip link set wlan0 down
+rc-service jz02-ap start
+iw dev wlan0 info
+busybox dmesg -r | tail -n 30
+```
 
 验证时，先让手机重新连接热点并访问网页。通过 USB 登录后，运行 `iw dev wlan0 station dump` 和 `nft list chain ip jz02_ap forward`，确认有客户端接入，双向转发计数随访问增加。将 [radio-verify.sh](tests/radio-verify.sh) 复制到设备上运行，检查本次启动以来的内核日志。脚本本身不触发客户端接入。
 

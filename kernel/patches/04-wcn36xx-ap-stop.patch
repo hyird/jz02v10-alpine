@@ -1,0 +1,38 @@
+Subject: [PATCH] wifi: wcn36xx: restore self station after stopping the AP
+
+On JZ02_V10 with WCNSS API 1.5.1.2, stopping an active AP leaves
+the interface without a usable self station. DEL_STA_SELF then
+returns status 7 on link down. Interfaces that never started a BSS
+return status 0.
+
+Restore the self station once after a successful AP BSS deletion.
+Limit this quirk to a single non-P2P AP. Keep the normal removal
+and error reporting paths, including the firmware status check.
+
+---
+diff --git a/drivers/net/wireless/ath/wcn36xx/main.c b/drivers/net/wireless/ath/wcn36xx/main.c
+--- a/drivers/net/wireless/ath/wcn36xx/main.c
++++ b/drivers/net/wireless/ath/wcn36xx/main.c
+@@ -1099,9 +1099,21 @@
+ 			wcn36xx_smd_set_link_st(wcn, vif->addr, vif->addr,
+ 						link_state);
+ 		} else {
+-			wcn36xx_smd_delete_bss(wcn, vif);
++			bool had_bss = vif_priv->bss_index != WCN36XX_HAL_BSS_INVALID_IDX;
++			int ret;
++
++			ret = wcn36xx_smd_delete_bss(wcn, vif);
+ 			wcn36xx_smd_set_link_st(wcn, vif->addr, vif->addr,
+ 						WCN36XX_HAL_LINK_IDLE_STATE);
++
++			/* On JZ02_V10, stopping the AP also drops its self
++			 * station. The interface still needs one until remove.
++			 * Leave shared stations and P2P roles alone.
++			 */
++			if (!ret && had_bss && vif->type == NL80211_IFTYPE_AP &&
++			    !vif->p2p && list_is_singular(&wcn->vif_list) &&
++			    wcn36xx_is_fw_version(wcn, 1, 5, 1, 2))
++				wcn36xx_smd_add_sta_self(wcn, vif);
+ 		}
+ 	}
+ out:
